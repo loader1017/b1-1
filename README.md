@@ -9,13 +9,14 @@
 
 1. [개요](#개요)
 2. [개발 환경](#개발-환경)
-3. [요구사항 수행 내역](#요구사항-수행-내역)
+3. [Docker 환경 구성](#docker-환경-구성)
+4. [요구사항 수행 내역](#요구사항-수행-내역)
    - [1. 기본 보안 및 네트워크 설정](#1-기본-보안-및-네트워크-설정)
    - [2. 계정/그룹/권한 체계](#2-계정그룹권한-체계)
    - [3. 애플리케이션 실행 환경 구성](#3-애플리케이션-실행-환경-구성)
    - [4. 시스템 관제 자동화 스크립트](#4-시스템-관제-자동화-스크립트-monitorsh)
    - [5. 자동 실행 cron 설정](#5-자동-실행-cron-설정)
-4. [monitor.sh 소스코드](#monitorsh-소스코드)
+5. [monitor.sh 소스코드](#monitorsh-소스코드)
 
 ---
 
@@ -36,10 +37,123 @@ SSH 보안 설정, 방화벽 구성, 역할 기반 계정/권한 관리, 앱 실
 | 제공 앱 | agent-app (PyInstaller 패키징 바이너리) |
 
 ---
+## Docker 환경 구성
 
+### 컨테이너 생성
+
+OrbStack 환경에서 Ubuntu 24.04 컨테이너를 생성했다.
+Ubuntu 22.04는 기본 GLIBC 버전(2.34)이 낮아 agent-app 실행 시 `GLIBC_2.38 not found` 오류가 발생해 24.04로 변경했다.
+
+```bash
+# Mac 터미널에서 실행
+docker run -d --name agent-lab \
+  --privileged \
+  -p 20022:20022 \
+  -p 15034:15034 \
+  ubuntu:24.04 sleep infinity
+```
+
+| 옵션 | 의미 |
+|------|------|
+| `-d` | 백그라운드로 실행 |
+| `--name agent-lab` | 컨테이너 이름 지정 |
+| `--privileged` | UFW, SSH 데몬 실행에 필요한 권한 부여 |
+| `-p 20022:20022` | Mac의 20022 포트 → 컨테이너의 20022 포트 연결 (SSH) |
+| `-p 15034:15034` | Mac의 15034 포트 → 컨테이너의 15034 포트 연결 (APP) |
+| `ubuntu:24.04` | 사용할 이미지 |
+| `sleep infinity` | 컨테이너가 종료되지 않도록 유지 |
+
+### agent-app 바이너리 복사
+
+```bash
+# Mac의 Downloads 폴더에 있는 agent-app을 컨테이너 안으로 복사
+docker cp ~/Downloads/agent-app agent-lab:/tmp/agent-app
+```
+
+### 컨테이너 접속
+
+```bash
+# Mac 터미널에서 컨테이너 안으로 접속 (root 계정으로 진입)
+docker exec -it agent-lab bash
+```
+
+| 옵션 | 의미 |
+|------|------|
+| `exec` | 실행 중인 컨테이너에 명령어 실행 |
+| `-i` | 입력(stdin) 유지 |
+| `-t` | 터미널 연결 |
+| `bash` | bash 쉘로 접속 |
+
+### 필수 패키지 설치
+
+컨테이너 안(root)에서 실행:
+
+```bash
+# 패키지 목록 업데이트
+apt-get update
+
+# 필수 패키지 한 번에 설치
+apt-get install -y sudo openssh-server ufw net-tools iproute2 procps curl acl cron vim
+```
+
+| 패키지 | 용도 |
+|--------|------|
+| `openssh-server` | SSH 서버 |
+| `ufw` | 방화벽 |
+| `iproute2` | `ss` 명령어 (포트 확인) |
+| `procps` | `top`, `free` 명령어 (리소스 확인) |
+| `acl` | `setfacl` 명령어 (ACL 권한 설정) |
+| `cron` | 자동 실행 스케줄러 |
+
+### SSH 초기화
+
+```bash
+# SSH 호스트 키 생성 및 데몬 실행 준비
+mkdir -p /run/sshd
+ssh-keygen -A
+```
+
+### agent-app 배치
+
+```bash
+# /tmp에 복사된 바이너리를 앱 디렉토리로 이동
+cp /tmp/agent-app /home/agent-admin/agent-app/agent_app.py
+
+# 실행 권한 부여
+chmod +x /home/agent-admin/agent-app/agent_app.py
+
+# 소유자 설정
+chown agent-admin:agent-core /home/agent-admin/agent-app/agent_app.py
+```
+
+### 컨테이너 재시작 시 절차
+
+컨테이너를 재시작하면 SSH, cron, 앱을 다시 실행해야 한다.
+
+```bash
+# 1. 컨테이너 시작
+docker start agent-lab
+
+# 2. 컨테이너 접속
+docker exec -it agent-lab bash
+
+# 3. SSH 재시작
+/usr/sbin/sshd
+
+# 4. cron 재시작
+service cron start
+
+# 5. 앱 실행 (agent-admin 계정으로)
+su - agent-admin
+/home/agent-admin/agent-app/agent_app.py
+```
+
+---
 ## 요구사항 수행 내역
 
 ### 1. 기본 보안 및 네트워크 설정
+
+#### Docker 컨테이너 생성
 
 #### SSH 설정
 
